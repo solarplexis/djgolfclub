@@ -8,6 +8,17 @@ class OpenAiCourseService {
 
   static String get _apiKey => dotenv.env['OPENAI_API_KEY'] ?? '';
 
+  // gpt-4o retires on 2027-01-14. OPENAI_MODEL in .env overrides the default,
+  // so the model can change (or roll back) without a code change.
+  static const _defaultModel = 'gpt-6-luna';
+
+  static String get _model {
+    final configured = dotenv.env['OPENAI_MODEL'];
+    return (configured == null || configured.isEmpty)
+        ? _defaultModel
+        : configured;
+  }
+
   static String _buildPrompt(String courseName) => '''
 You are a golf course data assistant.
 Return ONLY a valid JSON object — no explanation, no markdown, no code fences.
@@ -42,6 +53,7 @@ Course: $courseName
       throw CourseAiException('OPENAI_API_KEY is not set in .env');
     }
 
+    final model = _model;
     final response = await http.post(
       Uri.parse(_endpoint),
       headers: {
@@ -49,7 +61,10 @@ Course: $courseName
         'Content-Type': 'application/json',
       },
       body: jsonEncode({
-        'model': 'gpt-4o',
+        'model': model,
+        // GPT-6 models reason before answering unless told not to; gpt-4o
+        // rejects this setting, so only send it to GPT-6 models.
+        if (model.startsWith('gpt-6')) 'reasoning_effort': 'none',
         'temperature': 0,
         'messages': [
           {'role': 'user', 'content': _buildPrompt(courseName)},
@@ -82,7 +97,15 @@ Course: $courseName
 
     final holes = rawHoles.map((h) {
       final map = Map<String, dynamic>.from(h as Map);
-      return Hole(number: map['number'] as int, par: map['par'] as int);
+      final number = map['number'];
+      final par = map['par'];
+      // The prompt lets the model answer null for pars it does not know.
+      if (number is! int || par is! int) {
+        throw CourseAiException(
+            'Could not find the scorecard for "$courseName". '
+            'Check the spelling, or enter the pars by hand.');
+      }
+      return Hole(number: number, par: par);
     }).toList()
       ..sort((a, b) => a.number.compareTo(b.number));
 
